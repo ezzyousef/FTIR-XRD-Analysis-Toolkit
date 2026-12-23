@@ -5,6 +5,7 @@ PUBLIC_KEYS is monkeypatched to trust it. The real private key is never used.
 """
 import base64
 import importlib
+import os
 import secrets
 import sys
 from datetime import date
@@ -15,7 +16,11 @@ import pytest
 import licensing
 from labkit import licence
 
-LABKIT_REPO = Path(r"E:\Lab Apps\labkit")
+_LABKIT_CANDIDATES = [Path(p) for p in (os.environ.get("LABKIT_SRC", ""),
+                                        r"E:\Lab Apps\Shared Libraries\labkit",
+                                        r"E:\Lab Apps\labkit") if p]
+LABKIT_REPO = next((p for p in _LABKIT_CANDIDATES if (p / "labkit_issuer" / "issuer.py").is_file()),
+                   _LABKIT_CANDIDATES[-1])
 TEST_KID = "test-key"
 
 

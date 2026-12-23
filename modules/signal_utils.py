@@ -34,10 +34,35 @@ def smooth_savgol(y, window_length=11, polyorder=3):
 
 
 def moving_average(y, window=5):
-    """Simple centered moving-average smoothing (fallback / alternative to Savitzky-Golay)."""
+    """Simple centered moving-average smoothing (fallback / alternative to Savitzky-Golay).
+    Near the ends the average is over the points that exist (zero padding pulled a constant
+    signal down over half a window at both ends)."""
     y = np.asarray(y, dtype=float)
     window = max(1, int(window))
     if window <= 1 or window >= len(y):
         return y.copy()
-    kernel = np.ones(window) / window
-    return np.convolve(y, kernel, mode="same")
+    kernel = np.ones(window)
+    total = np.convolve(y, kernel, mode="same")
+    count = np.convolve(np.ones_like(y), kernel, mode="same")
+    return total / count
+
+
+def check_xy(x, y, what="spectrum", require_finite_y=True):
+    """x, y as float arrays after checking they describe one curve: same length, at least two
+    points, finite x running strictly up or strictly down (not shuffled, not constant), and
+    (by default) finite y. Raises ValueError with a message naming the problem."""
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if x.ndim != 1 or y.ndim != 1 or len(x) != len(y):
+        raise ValueError(f"The {what} needs x and y of the same length (got {x.size} and {y.size}).")
+    if len(x) < 2:
+        raise ValueError(f"The {what} needs at least 2 points.")
+    if not np.all(np.isfinite(x)):
+        raise ValueError(f"The x axis of the {what} contains NaN or infinite values.")
+    dx = np.diff(x)
+    if not (np.all(dx > 0) or np.all(dx < 0)):
+        raise ValueError(f"The x axis of the {what} must run strictly up or strictly down "
+                         "(it is unsorted, has repeated values or is constant).")
+    if require_finite_y and not np.all(np.isfinite(y)):
+        raise ValueError(f"The {what} contains NaN or infinite values; remove or interpolate them first.")
+    return x, y
