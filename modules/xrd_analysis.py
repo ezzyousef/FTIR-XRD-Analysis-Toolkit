@@ -17,9 +17,9 @@ import numpy as np
 # in ftir_analysis.py for why (keeps the startup splash screen short).
 
 try:
-    from signal_utils import smooth_savgol
+    from signal_utils import smooth_savgol, check_xy
 except ImportError:
-    from modules.signal_utils import smooth_savgol
+    from modules.signal_utils import smooth_savgol, check_xy
 
 # Common X-ray source wavelengths in Angstrom
 WAVELENGTHS = {
@@ -62,8 +62,7 @@ def detect_xrd_peaks(two_theta, intensity, prominence_frac=0.02, min_distance_pt
     """
     from scipy.signal import find_peaks, peak_widths
 
-    two_theta = np.asarray(two_theta, dtype=float)
-    intensity = np.asarray(intensity, dtype=float)
+    two_theta, intensity = check_xy(two_theta, intensity, "pattern")
     y_range = intensity.max() - intensity.min()
     prominence = max(prominence_frac * y_range, 1e-9)
     if noise_floor:
@@ -132,7 +131,11 @@ def strip_kalpha2(two_theta, intensity, lambda1, lambda2, ratio=KALPHA2_RATIO):
     points around it. Linear interpolation cuts the top of a sharp line, so too little Ka2 is
     removed and a residue of 0.1-1.4 % of the peak height is left behind each line. When the
     cubic's last node is the point being solved (target within ~1.5 steps of it), the
-    equation is still linear in that unknown and is solved for it directly.
+    equation is still linear in that unknown and is solved for it directly. That one-pass
+    result is then refined as the linear system it is, with a centred 8-point interpolation
+    (see _refine_stripped): where the Ka2 offset is under ~3 steps the recursion has to
+    extrapolate and left 0.1-0.3 % of the peak height behind each line; after refinement the
+    residue is below 0.1 % even at 5 points per FWHM.
     Repeated 2theta values are averaged; NaN intensities are bridged for the recursion (so one
     bad point does not spread through every later Ka2 shadow) and stay NaN in the output.
     """
@@ -195,10 +198,54 @@ def strip_kalpha2(two_theta, intensity, lambda1, lambda2, ratio=KALPHA2_RATIO):
             continue
         w = (target - xs[j - 1]) / (xs[j] - xs[j - 1])
         out[i] = ys[i] - ratio * ((1.0 - w) * out[j - 1] + w * out[j])
+    out = _refine_stripped(xs, ys, out, targets, ratio)
     result = np.empty_like(y)
     result[order] = out[inv]
     result[~np.isfinite(y)] = np.nan
     return result
+
+
+STRIP_REFINE_POINTS = 8           # centred Lagrange nodes in the refinement
+STRIP_REFINE_ITERATIONS = 80      # contraction ratio * sum|L| < 0.95 (checked); stops early at 1e-12
+
+
+def _refine_stripped(xs, ys, out, targets, ratio):
+    """Solve I1 = I - ratio * I1(target) as the linear system it is, with I1 at each target
+    from a CENTRED Lagrange interpolation (STRIP_REFINE_POINTS nodes) that uses corrected points on both sides.
+    The one-pass recursion can only use points below the current one, so where the Ka2 offset
+    is under ~3 steps (low angles, coarse steps) it extrapolates and leaves 0.1-0.3 % of the
+    peak height behind each line. Starting from the recursion's result, the fixed-point
+    iteration converges geometrically (ratio * sum|L| < 1). Points whose six nodes cannot be
+    centred (the first and last few samples) keep the recursion's value."""
+    n = len(xs)
+    k = STRIP_REFINE_POINTS
+    if n < k + 1:
+        return out
+    j = np.searchsorted(xs, targets)                 # xs[j-1] < t <= xs[j]
+    # only where the six nodes sit centred around the target (no extrapolation at the ends)
+    active = (targets > xs[0]) & (j - k // 2 >= 0) & (j + k // 2 - 1 <= n - 1)
+    if not active.any():
+        return out
+    lo = np.clip(j - k // 2, 0, n - k)
+    nodes = lo[:, None] + np.arange(k)[None, :]       # (n, k)
+    xn = xs[nodes]
+    w = np.ones((n, k))
+    for a in range(k):
+        for b in range(k):
+            if a != b:
+                w[:, a] *= (targets - xn[:, b]) / (xn[:, a] - xn[:, b])
+    gain = ratio * np.abs(w[active]).sum(axis=1)
+    if not np.all(gain < 0.95):                      # no safe contraction: keep the recursion's result
+        return out
+    cur = out.copy()
+    for _ in range(STRIP_REFINE_ITERATIONS):
+        new = ys.copy()
+        new[active] = ys[active] - ratio * np.sum(w[active] * cur[nodes[active]], axis=1)
+        if np.max(np.abs(new - cur)) <= 1e-12 * max(1.0, float(np.max(np.abs(ys)))):
+            cur = new
+            break
+        cur = new
+    return cur
 
 
 def caglioti_fwhm(two_theta_deg, U, V, W):
@@ -249,11 +296,24 @@ def bragg_d_spacing(two_theta_deg, wavelength_a, n=1):
     wavelength_a: X-ray wavelength in Angstrom.
     Returns d-spacing in Angstrom.
     """
-    theta_rad = np.radians(np.asarray(two_theta_deg, dtype=float) / 2.0)
+    tt = np.asarray(two_theta_deg, dtype=float)
+    _check_wavelength(wavelength_a)
+    _check_order(n)
+    if not np.all(np.isfinite(tt)) or np.any((tt <= 0) | (tt > 180)):
+        raise ValueError("2theta must be > 0 and <= 180 degrees.")
+    theta_rad = np.radians(tt / 2.0)
     sin_theta = np.sin(theta_rad)
-    if np.any(sin_theta <= 0):
-        raise ValueError("2theta must be > 0 degrees.")
     return (n * wavelength_a) / (2 * sin_theta)
+
+
+def _check_wavelength(wavelength_a):
+    if not (np.isfinite(wavelength_a) and float(wavelength_a) > 0):
+        raise ValueError(f"The X-ray wavelength must be a positive number of Angstrom, not {wavelength_a}.")
+
+
+def _check_order(n):
+    if not (float(n) == int(n) and int(n) >= 1):
+        raise ValueError(f"The diffraction order n must be a whole number >= 1, not {n}.")
 
 
 def two_theta_from_d(d_spacing_a, wavelength_a, n=1):
@@ -264,6 +324,10 @@ def two_theta_from_d(d_spacing_a, wavelength_a, n=1):
     -- which is a normal, expected case (not every reference line of a phase
     is reachable at every X-ray source), not an error condition.
     """
+    _check_wavelength(wavelength_a)
+    _check_order(n)
+    if not (np.isfinite(d_spacing_a) and d_spacing_a > 0):
+        raise ValueError(f"The d-spacing must be a positive number of Angstrom, not {d_spacing_a}.")
     ratio = (n * wavelength_a) / (2 * d_spacing_a)
     if not (0 < ratio <= 1):
         return None
@@ -276,6 +340,7 @@ def q_from_two_theta(two_theta_deg, wavelength_a):
     diffraction-angle-independent axis used by PDF/total-scattering software
     and to compare data collected at different wavelengths on a common scale.
     """
+    _check_wavelength(wavelength_a)
     two_theta_deg = np.asarray(two_theta_deg, dtype=float)
     theta_rad = np.radians(two_theta_deg / 2.0)
     q = 4 * np.pi * np.sin(theta_rad) / wavelength_a
@@ -328,6 +393,11 @@ def scherrer_crystallite_size(fwhm_deg, two_theta_deg, wavelength_a, K=0.9):
     instrumental broadening (which should be subtracted in quadrature using a
     standard reference sample for rigorous work).
     """
+    _check_wavelength(wavelength_a)
+    if not (np.isfinite(fwhm_deg) and float(fwhm_deg) > 0):
+        raise ValueError(f"The peak width (FWHM) must be positive, not {fwhm_deg} degrees.")
+    if not (np.isfinite(two_theta_deg) and 0 < float(two_theta_deg) < 180):
+        raise ValueError(f"2theta must be between 0 and 180 degrees, not {two_theta_deg}.")
     beta_rad = np.radians(fwhm_deg)
     theta_rad = np.radians(np.asarray(two_theta_deg, dtype=float) / 2.0)
     wavelength_nm = wavelength_a * 0.1  # Angstrom -> nm
@@ -365,6 +435,14 @@ def williamson_hall(two_theta_list, fwhm_list, wavelength_a, K=0.9):
 
     if len(x) < 3:
         raise ValueError("Williamson-Hall analysis needs at least 3 peaks for a reliable fit.")
+    if len(fwhm) != len(two_theta):
+        raise ValueError("Williamson-Hall needs one width per peak.")
+    if not (np.all(np.isfinite(two_theta)) and np.all(np.isfinite(fwhm))):
+        raise ValueError("Williamson-Hall: a peak position or width is NaN or infinite.")
+    if np.any(fwhm <= 0):
+        raise ValueError("Williamson-Hall: every peak width must be positive.")
+    if np.ptp(x) <= 0:
+        raise ValueError("Williamson-Hall needs peaks at different angles (all positions are the same).")
 
     slope, intercept = np.polyfit(x, y, 1)
     strain = slope
@@ -410,6 +488,10 @@ def percent_crystallinity(two_theta, intensity, crystalline_regions, amorphous_r
         intensity = intensity - span_baseline(two_theta, intensity, list(crystalline_regions) + list(amorphous_regions))
         # Only the area above the background counts; a dip below the line is not negative crystallinity.
         intensity = np.clip(intensity, 0.0, None)
+
+    for lo, hi in list(crystalline_regions) + list(amorphous_regions):
+        if not (np.isfinite(lo) and np.isfinite(hi) and lo < hi):
+            raise ValueError(f"Each 2theta region must run from a lower to a higher angle; got ({lo}, {hi}).")
 
     def region_area(regions):
         total = 0.0

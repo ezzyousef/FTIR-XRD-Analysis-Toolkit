@@ -118,9 +118,17 @@ def _dump_stats():
             json.dump(out, f)
 
 
-def sweep(func):
-    func = pytest.mark.parametrize("noise", NOISES, ids=NOISE_IDS)(func)
+def sweep(func, noises=None):
+    noises = NOISES if noises is None else noises
+    ids = [NOISE_IDS[NOISES.index(n)] for n in noises]
+    func = pytest.mark.parametrize("noise", noises, ids=ids)(func)
     return pytest.mark.parametrize("case", range(N_CASES), ids=lambda i: f"c{i:02d}")(func)
+
+
+def noisy_sweep(func):
+    """sweep() over the noisy levels only: for tests that measure a noise property (a standard
+    error, false peaks in pure noise) and have nothing to check without noise."""
+    return sweep(func, [n for n in NOISES if n > 0])
 
 
 def truth_rng(name, case):
@@ -416,12 +424,10 @@ def test_fit_peak_recovers_parameters(case, noise, shape_name):
     ck.done()
 
 
-@sweep
+@noisy_sweep
 def test_fit_peak_stderr_is_calibrated(case, noise):
     """The reported 1-sigma of fit_peak must equal the Cramer-Rao value within the sampling error of a
     residual-scaled estimate (Gaussian peak, N points -> a few %); a factor-1.5 band is checked."""
-    if noise == 0.0:
-        pytest.skip("no noise, no standard error to calibrate")
     rng = truth_rng("stderr", case)
     x, step = ftir_axis(rng)
     w = float(rng.uniform(15, 80))
@@ -503,11 +509,9 @@ def test_global_fit_overlapping_peaks(case, noise, n_peaks):
     ck.done()
 
 
-@sweep
+@noisy_sweep
 def test_global_fit_stderr_matches_repeat_spread(case, noise):
     """Reported sigma(centre) vs the Cramer-Rao value for two overlapping Gaussians."""
-    if noise == 0.0:
-        pytest.skip("no noise")
     rng = truth_rng("gstderr", case)
     x, _ = ftir_axis(rng)
     w1, w2 = float(rng.uniform(15, 30)), float(rng.uniform(15, 30))
@@ -573,8 +577,18 @@ def test_baseline_correct_interior_anchors(case, noise):
     # an anchor takes the y of the nearest sample but sits at the requested x: a slope * step/2 offset
     snap = abs(a1) * step / 2.0
     ck.ok("error inside the anchor span", float(np.max(np.abs(b - base)[inside])), 0.0, K_SE * sigma + snap + 1e-9, scale=h)
-    ck.ok("error outside the anchor span", float(np.max(np.abs(b - base))), 0.0, K_SE * sigma + snap + 1e-9, scale=h,
-          defect="D_FLATTAIL")
+    # Outside the span the baseline continues the line of the two outermost anchors, so their
+    # noise is extrapolated: sd(x) = sigma * sqrt(u^2 + (1 - u)^2), u = (x - x_a) / (x_b - x_a).
+    ax = np.sort(x[np.unique([int(np.argmin(np.abs(x - a))) for a in anchors])])
+    lev = np.ones_like(x)
+    for sel, (xa_, xb_) in (((x < ax[0]), (ax[0], ax[1])), ((x > ax[-1]), (ax[-1], ax[-2]))):
+        u = (x[sel] - xa_) / (xb_ - xa_)
+        lev[sel] = np.sqrt(u ** 2 + (1 - u) ** 2)
+    outside = ~inside
+    if outside.any():
+        ck.ok("error outside the anchor span (vs propagated sd)",
+              max(float(np.max((np.abs(b - base) - snap * lev)[outside] / lev[outside])), 0.0), 0.0,
+              K_SE * sigma + 1e-9, scale=h)
     ck.done()
 
 
@@ -1918,10 +1932,8 @@ def test_fit_peak_with_an_imprecise_click(case, noise, shape_name):
     ck.done()
 
 
-@sweep
+@noisy_sweep
 def test_ftir_noise_only_spectrum_gives_no_peaks(case, noise):
-    if noise == 0.0:
-        pytest.skip("no noise")
     rng = truth_rng("fp_ftir", case)
     x, step = ftir_axis(rng)
     sigma = noise * 0.5
@@ -1933,10 +1945,8 @@ def test_ftir_noise_only_spectrum_gives_no_peaks(case, noise):
     ck.done()
 
 
-@sweep
+@noisy_sweep
 def test_xrd_noise_only_pattern_gives_no_peaks(case, noise):
-    if noise == 0.0:
-        pytest.skip("no noise")
     rng = truth_rng("fp_xrd", case)
     x = np.arange(5.0, 90.0, float(rng.choice([0.01, 0.02, 0.05])))
     bg = 1.0 / noise ** 2 * float(rng.uniform(0.02, 0.2)) * 4

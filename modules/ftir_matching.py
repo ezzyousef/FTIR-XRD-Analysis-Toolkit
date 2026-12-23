@@ -640,6 +640,8 @@ def pattern_correlation(entry, x, y, mode="absorbance"):
     material's band window. None when it cannot be computed."""
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
+    if x.shape != y.shape:
+        raise ValueError(f"x and y must have the same length (got {x.size} and {y.size}).")
     bands = [rp for rp in entry.get("peaks", []) if is_matchable(rp)]
     if not bands or len(x) < 3:
         return None

@@ -16,10 +16,10 @@ import numpy as np
 # already up and responsive.
 
 try:
-    from signal_utils import smooth_savgol
+    from signal_utils import smooth_savgol, check_xy
     import ftir_matching
 except ImportError:
-    from modules.signal_utils import smooth_savgol
+    from modules.signal_utils import smooth_savgol, check_xy
     from modules import ftir_matching
 
 # Material categories screened by match_peaks_to_database (functional_groups is
@@ -86,11 +86,24 @@ def estimate_noise_sigma(y):
     return float(1.4826 * np.median(np.abs(d - np.median(d))) / np.sqrt(2.0))
 
 
+MODES = ("absorbance", "transmittance")
+
+
+def check_mode(mode):
+    """'absorbance' or 'transmittance' (any letter case); anything else is a ValueError, so a
+    typo cannot silently analyse %T as absorbance."""
+    m = str(mode).strip().lower()
+    if m not in MODES:
+        raise ValueError(f"mode must be 'absorbance' or 'transmittance', not {mode!r}.")
+    return m
+
+
 def absorbance_like(y, mode="absorbance"):
     """The signal peaks are measured on. Absorbance as is; %transmittance (or a 0-1
     transmittance) converted to absorbance, A = -log10(T), so band heights and widths mean
     the same thing in both modes (%T compresses strong bands and widens them)."""
     y = np.asarray(y, dtype=float)
+    mode = check_mode(mode)
     if mode != "transmittance":
         return y.copy()
     finite = y[np.isfinite(y)]
@@ -225,6 +238,7 @@ def detect_peaks(x, y, prominence_frac=0.02, min_distance_pts=3, mode="absorbanc
     """
     from scipy.signal import find_peaks, peak_widths
 
+    x, y = check_xy(x, y)
     y_work = absorbance_like(y, mode)
 
     y_range = y_work.max() - y_work.min()
@@ -413,6 +427,11 @@ def match_peaks_to_database(peaks, database, tolerance=10.0, categories=None, me
     empty or only unknown keys search every category. spectral_range: (low, high) cm-1 of the
     measured spectrum, used to estimate how crowded the peak list is.
     """
+    if not (np.isfinite(tolerance) and tolerance > 0):
+        raise ValueError(f"tolerance must be a positive number of cm-1, not {tolerance}.")
+    if method not in (ftir_matching.METHOD_WEIGHTED, ftir_matching.METHOD_COVERAGE):
+        raise ValueError(f"method must be '{ftir_matching.METHOD_WEIGHTED}' or "
+                         f"'{ftir_matching.METHOD_COVERAGE}', not {method!r}.")
     entries = _entries_for(database, categories)
     if method == ftir_matching.METHOD_COVERAGE:
         return _match_coverage(peaks, entries, tolerance)
@@ -512,21 +531,37 @@ def absorbance_to_transmittance(absorbance):
 def baseline_correct(x, y, anchor_points=None):
     """
     Simple linear (or piecewise-linear) baseline subtraction.
-    anchor_points: list of x-values assumed to be baseline (non-absorbing) regions.
-    If None, uses the first and last points of the spectrum.
+    anchor_points: list of x-values assumed to be baseline (non-absorbing) regions; each is
+    taken at the nearest data point, so they must lie inside the data and fall on at least two
+    different points. If None, uses the first and last points of the spectrum.
+    Beyond the outermost anchors the baseline continues the line of the nearest segment (it
+    used to be held flat there, which is wrong for a sloped baseline).
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     if not anchor_points or len(anchor_points) < 2:
-        anchor_x = [x[0], x[-1]]
-        anchor_y = [y[0], y[-1]]
+        idx = np.array([0, len(x) - 1])
     else:
-        anchor_x = list(anchor_points)
-        anchor_y = [y[np.argmin(np.abs(x - ax))] for ax in anchor_x]
+        ax = np.asarray(list(anchor_points), dtype=float)
+        lo, hi = float(np.nanmin(x)), float(np.nanmax(x))
+        if not np.all(np.isfinite(ax)) or np.any((ax < lo) | (ax > hi)):
+            raise ValueError(f"Baseline anchors must lie inside the data ({lo:g} to {hi:g}); got {list(ax)}.")
+        idx = np.unique([int(np.argmin(np.abs(x - a))) for a in ax])
+        if len(idx) < 2:
+            raise ValueError("Baseline anchors must fall on at least two different data points.")
     # np.interp needs increasing anchors; FTIR data usually run 4000 -> 400 cm-1, and with the
     # end points in that order np.interp returned a wrong (non-linear) baseline.
+    anchor_x, anchor_y = x[idx], y[idx]
     order = np.argsort(anchor_x)
-    baseline = np.interp(x, np.asarray(anchor_x, dtype=float)[order], np.asarray(anchor_y, dtype=float)[order])
+    anchor_x, anchor_y = anchor_x[order], anchor_y[order]
+    baseline = np.interp(x, anchor_x, anchor_y)
+    left, right = x < anchor_x[0], x > anchor_x[-1]
+    if left.any():
+        slope = (anchor_y[1] - anchor_y[0]) / (anchor_x[1] - anchor_x[0])
+        baseline[left] = anchor_y[0] + slope * (x[left] - anchor_x[0])
+    if right.any():
+        slope = (anchor_y[-1] - anchor_y[-2]) / (anchor_x[-1] - anchor_x[-2])
+        baseline[right] = anchor_y[-1] + slope * (x[right] - anchor_x[-1])
     return y - baseline, baseline
 
 
@@ -557,7 +592,15 @@ def fwhm_from_peak(x, y, peak_index, rel_height=0.5, mode="absorbance"):
     from scipy.signal import peak_widths
 
     y_work = absorbance_like(y, mode)        # %T is converted to absorbance, not just flipped
-    widths_result = peak_widths(y_work, [peak_index], rel_height=rel_height)
+    peak_index = int(peak_index)
+    if not 0 < peak_index < len(y_work) - 1:
+        raise ValueError("The peak index must be an interior point (a band maximum), not an end point.")
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")              # scipy warns, and returns width 0, for a non-peak
+        widths_result = peak_widths(y_work, [peak_index], rel_height=rel_height)
+    if not widths_result[0][0] > 0:
+        raise ValueError("The point is not a band maximum (no width at half height); pick the top of the band.")
     return _widths_cm1(x, widths_result)[0]
 
 
@@ -638,7 +681,13 @@ def atr_correction(x, y, crystal="diamond", angle_deg=45.0, n_sample=1.5, refere
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
-    n1 = ATR_CRYSTAL_REFRACTIVE_INDEX.get(str(crystal).strip().lower(), 2.4)
+    key = str(crystal).strip().lower()
+    if key not in ATR_CRYSTAL_REFRACTIVE_INDEX:
+        raise ValueError(f"Unknown ATR crystal {crystal!r}; choose one of "
+                         f"{', '.join(sorted(ATR_CRYSTAL_REFRACTIVE_INDEX))}.")
+    n1 = ATR_CRYSTAL_REFRACTIVE_INDEX[key]
+    if not (np.isfinite(angle_deg) and 0.0 < float(angle_deg) < 90.0):
+        raise ValueError(f"The angle of incidence must be between 0 and 90 degrees, not {angle_deg}.")
     theta = np.radians(angle_deg)
     sin2theta = np.sin(theta) ** 2
     ratio2 = (n_sample / n1) ** 2
@@ -664,8 +713,7 @@ def derivative_spectrum(x, y, order=1, window_length=15, polyorder=3):
     """
     from scipy.signal import savgol_filter
 
-    x = np.asarray(x, dtype=float)
-    y = np.asarray(y, dtype=float)
+    x, y = check_xy(x, y, require_finite_y=False)
     if order not in (1, 2):
         raise ValueError("order must be 1 or 2.")
     window_length = int(window_length)

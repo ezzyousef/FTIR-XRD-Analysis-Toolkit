@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Fixed (results change)
+- **Kα2 stripping:** the one-pass Rachinger recursion is now refined as a linear system, using a centred 8-point interpolation of the corrected pattern.
+  - Before, where the Kα2 offset was under about 3 sample steps (low angles, coarse steps), the recursion had to extrapolate. It left 0.1–0.3 % of the peak height behind each line and about 0.3 % in Scherrer widths.
+  - The residue is now below 0.1 % even at 5 points per FWHM.
+- **Baseline beyond the outermost anchors:** the baseline now continues the line of the nearest segment instead of being held flat. A flat hold was wrong for a sloped baseline. The app's default anchors, the two end points, are unaffected.
+- **`moving_average`:** it averages over the points that exist at the ends. Before, zero padding pulled a constant signal down over half a window.
+
+### Changed: clear errors instead of plausible-looking numbers
+Each of these now raises a ValueError naming the problem.
+- **Peak detection and derivatives:** x and y of different lengths, an unsorted or constant axis, or NaN/inf values. The file readers already drop non-finite rows, so only API use is affected.
+- **Mode:** an unknown mode. Letter case is now ignored, so "Transmittance" works.
+- **FWHM:** an index that is not a band maximum.
+- **Baseline anchors:** anchors outside the data, or anchors that fall on the same point.
+- **ATR correction:** an unknown crystal, or an angle outside 0–90°.
+- **Bragg, d, Q:** a wavelength ≤ 0, order < 1, 2θ outside (0, 180] or d ≤ 0.
+- **Scherrer:** FWHM ≤ 0 or 2θ outside (0, 180).
+- **Williamson-Hall:** NaN or non-positive widths, or identical angles.
+- **Crystallinity:** reversed region limits.
+- **Cubic indexing:** a NaN peak. An empty list now returns no candidates.
+- **Matching and pattern correlation:** a non-positive tolerance or an unknown method; x/y of different lengths.
+
+### Tests
+- No skips or xfails remain.
+- Noise-property sweep tests are generated only at noisy levels.
+- The licensing tests find labkit in `Shared Libraries`.
+
 ## 3.5.0 (2026-12-23)
 
 Checked against downloaded reference data (NIST, Zenodo FTIR-Plastics, LaB6 SRM 660c, SRM 2686a, In2O3 and others) and a known-answer test suite of about 6,000 seeded cases. See `tests/test_online_reference_data.py`, `tests/test_known_truth_sweep.py` and `tests/test_library_benchmark.py`.

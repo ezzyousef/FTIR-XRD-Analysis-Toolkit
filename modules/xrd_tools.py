@@ -167,6 +167,10 @@ def index_cubic(two_theta, wavelength_a, max_hkl_sum=60, tolerance=0.02):
     index the same peaks (sub/super-cells, e.g. a and a*sqrt(2)); extinctions or a phase card must
     decide between them. These are candidates for checking, not an indexing result."""
     tt = np.sort(np.asarray(two_theta, dtype=float))
+    if tt.size == 0:
+        return []
+    if not np.all(np.isfinite(tt)):
+        raise ValueError("A peak position is NaN or infinite; remove it before indexing.")
     s2 = np.sin(np.radians(tt / 2.0)) ** 2
     allowed_N = {}                     # N -> every (hkl) with h>=k>=l, e.g. 9 -> (300), (221); 26 -> (510), (431)
     for h in range(9):

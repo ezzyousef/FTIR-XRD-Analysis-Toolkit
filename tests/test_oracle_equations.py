@@ -214,12 +214,11 @@ def test_linear_baseline_correction_recovers_the_band():
     corrected, baseline = fa.baseline_correct(x, y)
     assert np.max(np.abs(corrected - band)) < 1e-9
     assert np.allclose(baseline, 0.05 + 2e-5 * x)
-    # Anchors inside the spectrum: exact between them; outside them the line is held flat
-    # (np.interp), which the report documents. The app's button does not pass anchors.
+    # Anchors inside the spectrum: exact between them, and outside them the line of the
+    # outermost segment continues (it used to be held flat, wrong for a sloped baseline).
     corrected, baseline = fa.baseline_correct(x, y, anchor_points=[3800.0, 600.0])
-    inside = (x >= 600.0) & (x <= 3800.0)
-    assert np.max(np.abs(corrected - band)[inside]) < 1e-9
-    assert baseline[0] == pytest.approx(0.05 + 2e-5 * 3800.0)
+    assert np.max(np.abs(corrected - band)) < 1e-9
+    assert baseline[0] == pytest.approx(0.05 + 2e-5 * 4000.0)
 
 
 def test_peak_area_of_a_gaussian_band():
