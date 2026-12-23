@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased (validation/reference-data)
+
+Checked against downloaded reference data (NIST, Zenodo FTIR-Plastics, LaB6 SRM 660c, SRM 2686a, In2O3 and others) and a known-answer test suite of about 6,000 seeded cases. See `tests/test_online_reference_data.py`, `tests/test_known_truth_sweep.py` and `tests/test_library_benchmark.py`.
+
+**Library matching (results change):**
+- Held-out, label-checked FTIR-Plastics spectra (odd sample numbers; tuned on even ones):
+  - 4 cm⁻¹: right first answer 89.2 % → 97.8 %; confidently wrong 9.4 % → 1.8 %.
+  - 8 cm⁻¹: right first answer 84.0 % → 92.2 %; confidently wrong 15.2 % → 7.0 %.
+  - Genuine polystyrene ranked first: 1 of 28 → 28 of 28.
+- **Intensity pattern:** the score now checks that observed relative band heights fit the database's strong/medium/weak labels (separates polystyrene from SEBS and SBR, which share its bands).
+- **Water vapour:** narrow weak lines at the NIST water-vapour positions are recognised as vapour when at least four are present, so polyethylene no longer loses to amide/ester materials.
+- **Chance test:** a material that explains the strongest peaks is no longer penalised because many weak peaks are present.
+- **Noise-level matches:** a material's strong band matched only by a noise-level peak earns little credit.
+- **Database 4.6:** polystyrene 748–756 cm⁻¹ window widened (ATR/bulk spectra put it at 748–749); four polypropylene intensity labels corrected. Evidence in the database changelog.
+
+**Peak detection and fitting (results change):**
+- **Noise floor** raised from 5σ (FTIR) and 7σ (XRD) to 8σ: at 5σ almost every pure-noise spectrum produced false peaks. XRD keeps 7σ for its local check beside a peak, whose noise estimate includes the peak's own slope.
+- **Peak fit start values** come from the data (smoothed top and half-height width) rather than the clicked position. Fits clicked up to 2 FWHM off the band now converge to it.
+- An unknown fit-shape name is refused instead of silently fitting a Gaussian; NaN points in the fit window are skipped.
+
+**XRD (results change):**
+- **Kα2 stripping** interpolates with a 4-point cubic instead of linearly: the residue left behind a sharp line falls from up to 1.4 % to about 0.3 % of its height (to ~0.01 % for lines sampled at 10+ points per FWHM). Repeated 2θ values are averaged, a NaN no longer spreads through the rest of the pattern, and swapped wavelengths or a ratio outside [0, 1) are refused.
+- **Cubic indexing:** every (hkl) for each N is kept (26 = 510 or 431), the reported lattice is the most centred consistent one, other cells that fit are listed, and a 2θ zero shift is searched. In2O3 now indexes as body-centred with the right cell.
+
+**Files:**
+- JCAMP-DX files with several blocks (for example absorbance plus a refractive-index block) load the spectrum block and list the others.
+- `.xye` files load.
+
 ## 3.4.0
 
 **Corrections (results change):**

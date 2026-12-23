@@ -43,12 +43,19 @@ DEFAULT_WEIGHT = 0.5
 STRONG_WEIGHT = 1.0                 # bands at this weight are reported when missing
 BROAD_TOLERANCE_FACTOR = 2.0
 STRONG_REF_WEAK_OBS_FACTOR = 0.6    # a strong reference band matched only by a weak peak
+STRONG_REF_NOISE_OBS_FACTOR = 0.2   # ... or only by a noise-level peak (< CHANCE_MIN_REL_PROMINENCE)
 OBS_STRONG, OBS_MEDIUM = 0.5, 0.15  # relative prominence classes of observed peaks
 # Peaks below this fraction of the largest prominence are treated as possible noise by the
 # chance test: they neither raise the peak density nor count as hits there. They still
 # contribute (down-weighted) to the forward and reverse scores.
 CHANCE_MIN_REL_PROMINENCE = 0.05
+CHANCE_STRENGTH_RATIO = 0.5        # a hit is compared with unclaimed peaks >= this x its own prominence
 WINDOW_MARGIN_CM1 = 50.0
+# Intensity pattern (see intensity_pattern_factor): label weight -> implied relative height.
+EXPECTED_REL_BY_WEIGHT = ((0.3, 0.1), (0.45, 0.2), (0.6, 0.35), (0.8, 0.6), (1.0, 1.0))
+INTENSITY_PATTERN_K = 0.8
+INTENSITY_LOG_CLIP = 3.0
+INTENSITY_SPREAD_FREE = 0.4        # spread (in ln units) expected even for a right match: not penalised
 FORWARD_EXP, REVERSE_EXP = 0.6, 0.4
 SIGNIFICANCE_FULL_LOG10 = 2.0       # -log10(P_chance) that earns full credit (P <= 0.01)
 EDGE_POSITION_SCORE = 0.5           # below this a matched band is shown as "edge"
@@ -69,6 +76,18 @@ SHARP_ON_BROAD_FACTOR = 0.3
 CO2_REGION = (2280.0, 2400.0)
 VAPOUR_REGIONS = ((1350.0, 1950.0), (3550.0, 3950.0))
 VAPOUR_MAX_FWHM = 4.0               # cm-1; narrower lines there are treated as water vapour
+# Residual water-vapour lines at 4-8 cm-1 resolution are 5-12 cm-1 wide, so width alone misses them.
+# Strong lines (>= 25 % of the strongest) of the NIST WebBook gas-phase water spectrum (CAS 7732-18-5,
+# 4 cm-1 grid). A narrow, weak peak near one of them counts as vapour only when the spectrum shows at
+# least VAPOUR_COMB_MIN such peaks, i.e. when vapour is visibly present.
+VAPOUR_LINES = (1338, 1398, 1418, 1434, 1458, 1474, 1490, 1510, 1522, 1542, 1558, 1626, 1650, 1674, 1686,
+                1698, 1718, 1734, 1750, 1774, 1846, 1870,
+                3526, 3546, 3566, 3590, 3630, 3650, 3674, 3690, 3714, 3726, 3738, 3750, 3802, 3818, 3842,
+                3854, 3866, 3882, 3906, 3934)
+VAPOUR_LINE_TOL = ((2000.0, 3.0), (4000.0, 4.0))   # (upper cm-1 of region, +/- cm-1): looser where few sample bands
+VAPOUR_COMB_MAX_FWHM = 12.0
+VAPOUR_COMB_MAX_REL = 0.25
+VAPOUR_COMB_MIN = 4
 
 METHOD_WEIGHTED = "weighted"
 METHOD_COVERAGE = "coverage"
@@ -118,6 +137,14 @@ def _prominences(peaks):
     return np.nan_to_num(prom, nan=0.0, posinf=0.0, neginf=0.0)
 
 
+def _known_prominence(peak):
+    v = peak.get("prominence")
+    try:
+        return v is not None and math.isfinite(float(v)) and float(v) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def _relative_prominences(peaks, reference_max=None):
     prom = _prominences(peaks)
     top = reference_max if reference_max else (float(prom.max()) if len(prom) else 1.0)
@@ -135,6 +162,8 @@ def _observed_class(rel):
 
 
 def _intensity_factor(weight, rel):
+    if weight >= 0.8 and rel < CHANCE_MIN_REL_PROMINENCE:
+        return STRONG_REF_NOISE_OBS_FACTOR      # a material's main band is not a noise-level blip
     if weight >= 0.8 and _observed_class(rel) == "weak":
         return STRONG_REF_WEAK_OBS_FACTOR
     return 1.0
@@ -212,7 +241,49 @@ def artefact_mask(peaks):
         if fwhm is not None and fwhm < VAPOUR_MAX_FWHM and any(lo <= x <= hi for lo, hi in VAPOUR_REGIONS):
             bad = True
         flags.append(bad)
-    return np.array(flags, dtype=bool)
+    flags = np.array(flags, dtype=bool)
+    comb = vapour_comb_mask(peaks)
+    return flags | comb if comb.sum() >= VAPOUR_COMB_MIN else flags
+
+
+def vapour_comb_mask(peaks):
+    """Narrow, weak peaks that sit on strong water-vapour lines (see VAPOUR_LINES)."""
+    lines = np.asarray(VAPOUR_LINES, dtype=float)
+    rel = _relative_prominences(peaks) if peaks else np.array([])
+    out = []
+    for p, r in zip(peaks, rel):
+        x, fwhm = p["x"], p.get("fwhm_cm1")
+        tol = next((t for hi, t in VAPOUR_LINE_TOL if x <= hi), 0.0)
+        out.append(fwhm is not None and fwhm <= VAPOUR_COMB_MAX_FWHM and r < VAPOUR_COMB_MAX_REL
+                   and any(lo <= x <= hi for lo, hi in VAPOUR_REGIONS) and np.min(np.abs(lines - x)) <= tol)
+    return np.array(out, dtype=bool)
+
+
+def intensity_pattern_factor(pairs):
+    """0..1 agreement between the observed relative heights of the matched peaks and the
+    reference intensity labels, for (band weight, observed relative prominence) pairs.
+    Each label implies a height (EXPECTED_REL_BY_WEIGHT); d = ln(observed / implied) per band,
+    and the weighted spread of d around its weighted mean, less INTENSITY_SPREAD_FREE (the spread
+    the coarse labels leave even for a right match), is scored as exp(-INTENSITY_PATTERN_K * excess).
+    Removing the mean keeps it independent of overall scale, so a minor component of a mixture
+    is not penalised for being weak overall; only a pattern that contradicts the labels (a
+    'medium' band at noise level next to a 'medium' band that dominates the spectrum) lowers it. Fewer than 3 matched bands: 1."""
+    if len(pairs) < 3:
+        return 1.0
+    w = np.array([p[0] for p in pairs], dtype=float)
+    expected = np.array([expected_rel(p[0]) for p in pairs], dtype=float)
+    obs = np.clip(np.array([p[1] for p in pairs], dtype=float), 1e-3, None)
+    d = np.clip(np.log(obs / expected), -INTENSITY_LOG_CLIP, INTENSITY_LOG_CLIP)
+    mean = float(np.sum(w * d) / np.sum(w))
+    spread = float(np.sqrt(np.sum(w * (d - mean) ** 2) / np.sum(w)))
+    return float(math.exp(-INTENSITY_PATTERN_K * max(0.0, spread - INTENSITY_SPREAD_FREE)))
+
+
+def expected_rel(weight):
+    """Typical relative height implied by a band's intensity weight (strong 1, medium 0.35, weak 0.1)."""
+    pts = sorted(EXPECTED_REL_BY_WEIGHT)
+    ws, rs = [p[0] for p in pts], [p[1] for p in pts]
+    return float(np.interp(weight, ws, rs))
 
 
 # ---------------------------------------------------------------- one material
@@ -320,7 +391,7 @@ def score_entry(entry, peaks, tolerance=10.0, rel_prom=None, density=None, n_sea
     background[list(assigned_ids)] = 0.0
     r_lo, r_hi = (min(spectral_range), max(spectral_range)) if spectral_range else (
         min(DEFAULT_SPECTRAL_RANGE[0], xs.min()), max(DEFAULT_SPECTRAL_RANGE[1], xs.max()))
-    for rp, tol in zip(bands, tols):
+    for i, (rp, tol) in enumerate(zip(bands, tols)):
         width = (max(rp["range"]) - min(rp["range"])) + 2 * tol
         if density is not None:
             rho = density
@@ -329,12 +400,20 @@ def score_entry(entry, peaks, tolerance=10.0, rel_prom=None, density=None, n_sea
             a, b = max(c - LOCAL_HALF_WINDOW, r_lo), min(c + LOCAL_HALF_WINDOW, r_hi)
             span = max(b - a, 2 * tol, 1.0)
             near = (xs >= a) & (xs <= b)
+            if i in assigned:
+                # The coincidence to rule out is a peak AT LEAST THIS STRONG landing in the band, so
+                # only comparably strong unclaimed peaks set the density: dozens of weak additive or
+                # noise peaks must not make the strongest bands of a simple material look accidental.
+                near = near & (rel_prom >= CHANCE_STRENGTH_RATIO * rel_prom[assigned[i][0]])
             rho = (float(background[near].sum()) + 1.0) / span
         chance_probs.append(1.0 - math.exp(-rho * width))
     p_chance = soft_tail(chance_probs, k_eff)
     p_family = family_wise(p_chance, n_searched)
     significance = chance_significance(p_family)
-    confidence = (forward ** FORWARD_EXP) * (reverse ** REVERSE_EXP) * significance * outside_penalty
+    # Peaks with an unknown prominence (missing or NaN) carry no intensity evidence: leave them out.
+    pattern = intensity_pattern_factor([(weights[i], rel_prom[pi]) for i, (pi, _s, _f) in assigned.items()
+                                        if _known_prominence(peaks[pi])])
+    confidence = (forward ** FORWARD_EXP) * (reverse ** REVERSE_EXP) * significance * outside_penalty * pattern
     confidence = max(0.0, float(confidence))
 
     band_rows, matches, missing_strong = [], [], []
@@ -379,6 +458,7 @@ def score_entry(entry, peaks, tolerance=10.0, rel_prom=None, density=None, n_sea
         "forward_score": forward,
         "reverse_score": reverse,
         "outside_penalty": outside_penalty,
+        "intensity_pattern": pattern,
         "chance_probability": p_chance,
         "family_chance_probability": p_family,
         "could_be_coincidence": p_family > COINCIDENCE_FLAG_P,

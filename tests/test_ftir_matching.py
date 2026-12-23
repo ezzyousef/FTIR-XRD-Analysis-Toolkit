@@ -416,3 +416,30 @@ def test_excel_report_lists_the_references_of_matched_materials(db):
     rows = exports.reference_rows(db, [t])
     assert {r[0] for r in rows} == {"socrates2001", "coates2000", "sdbs"}
     assert all(r[1] and r[3] == "Polyethylene (PE)" for r in rows)
+
+
+# --- Matching accuracy work validated on FTIR-Plastics (see tests/test_library_benchmark.py) -------
+
+def test_vapour_comb_is_rejected_only_when_vapour_is_present():
+    sample = [dict(_peak(x, p), fwhm_cm1=20.0) for x, p in ((2915, 1.0), (2848, 0.8), (1462, 0.4), (719, 0.3))]
+    vapour = [dict(_peak(x, 0.03), fwhm_cm1=7.0) for x in (1542, 1558, 1650, 3650, 3738, 3854)]
+    mask = ftir_matching.artefact_mask(sample + vapour)
+    assert mask.tolist() == [False] * 4 + [True] * 6
+    lone = [dict(_peak(1650, 0.03), fwhm_cm1=7.0)]           # one line is not a vapour comb
+    assert not ftir_matching.artefact_mask(sample + lone).any()
+    strong = [dict(_peak(x, 0.9), fwhm_cm1=7.0) for x in (1542, 1558, 1650, 3650)]
+    assert not ftir_matching.artefact_mask(sample + strong)[4:].any()   # strong sharp bands are sample bands
+
+
+def test_intensity_pattern_factor():
+    f = ftir_matching.intensity_pattern_factor
+    assert f([(1.0, 1.0), (0.6, 0.35), (0.3, 0.1)]) == pytest.approx(1.0)          # labels agree
+    assert f([(1.0, 0.5), (0.6, 0.175), (0.3, 0.05)]) == pytest.approx(1.0)        # same pattern, half scale
+    assert f([(0.6, 1.0), (0.6, 0.01), (0.6, 0.35), (0.6, 0.02)]) < 0.4             # 'medium' at 1.0 and at noise
+    assert f([(1.0, 1.0), (0.6, 0.01)]) == 1.0                                      # < 3 bands: no evidence
+
+
+def test_strong_band_on_a_noise_level_peak_earns_little():
+    assert ftir_matching._intensity_factor(1.0, 0.02) == ftir_matching.STRONG_REF_NOISE_OBS_FACTOR
+    assert ftir_matching._intensity_factor(1.0, 0.1) == ftir_matching.STRONG_REF_WEAK_OBS_FACTOR
+    assert ftir_matching._intensity_factor(1.0, 0.6) == 1.0

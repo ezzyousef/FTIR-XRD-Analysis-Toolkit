@@ -71,7 +71,9 @@ def cards_in_group(database, group):
 # Atmospheric CO2 asymmetric stretch: background-subtraction residue here is the most common
 # artefact in routine FTIR spectra, so peak picking can skip it.
 CO2_REGION = ftir_matching.CO2_REGION
-NOISE_FLOOR_SIGMAS = 5.0
+# 8 sigma: in pure white noise the most prominent local maximum of a 3600-point spectrum
+# exceeds 5 sigma almost always, 7 sigma in ~23 % and 8 sigma in ~2 % of spectra.
+NOISE_FLOOR_SIGMAS = 8.0
 
 
 def estimate_noise_sigma(y):

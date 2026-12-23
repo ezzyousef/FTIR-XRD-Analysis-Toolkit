@@ -158,34 +158,54 @@ def preferred_orientation_warning(matched, factor=2.0):
 
 
 # ------------------------------------------------------------------------------- indexing
-def index_cubic(two_theta, wavelength_a, max_hkl_sum=40, tolerance=0.02):
+def index_cubic(two_theta, wavelength_a, max_hkl_sum=60, tolerance=0.02):
     """Ratio method for cubic patterns: sin^2(theta) = (lambda^2 / 4a^2) N, N = h^2+k^2+l^2.
-    Tries the first reflection as N1 in {1, 2, 3, 4} and keeps every trial whose ratios fall on
-    integers within `tolerance` (relative). Returns candidates sorted by fit quality, each with
-    a, the N and (hkl) of every peak, the allowed lattices, and the rms misfit. These are
-    candidates for checking, not an indexing result."""
+    Tries the first reflection as every allowed N1 up to 8 (1-6, 8: a large cell such as bixbyite
+    starts at (211), N = 6) and keeps every trial whose ratios fall on integers within `tolerance`
+    (relative). Returns candidates sorted by fit quality, each with a, the N and (hkl) of every
+    peak, the allowed lattices, the rms misfit, and 'also_fits_a': the a of other candidates that
+    index the same peaks (sub/super-cells, e.g. a and a*sqrt(2)); extinctions or a phase card must
+    decide between them. These are candidates for checking, not an indexing result."""
     tt = np.sort(np.asarray(two_theta, dtype=float))
     s2 = np.sin(np.radians(tt / 2.0)) ** 2
-    allowed_N = {h * h + k * k + l * l: (h, k, l) for h in range(7) for k in range(h + 1) for l in range(k + 1)
-                 if 0 < h * h + k * k + l * l <= max_hkl_sum}
+    allowed_N = {}                     # N -> every (hkl) with h>=k>=l, e.g. 9 -> (300), (221); 26 -> (510), (431)
+    for h in range(9):
+        for k in range(h + 1):
+            for l in range(k + 1):
+                if 0 < h * h + k * k + l * l <= max_hkl_sum:
+                    allowed_N.setdefault(h * h + k * k + l * l, []).append((h, k, l))
+    rules = {"F": lambda h: len({v % 2 for v in h}) == 1, "I": lambda h: sum(h) % 2 == 0, "P": lambda h: True}
     candidates = []
-    for n1 in (1, 2, 3, 4):
-        N = s2 / s2[0] * n1
-        Nr = np.rint(N).astype(int)
-        rel = np.abs(N - Nr) / np.maximum(Nr, 1)
-        if np.any(rel > tolerance) or any(n not in allowed_N for n in Nr):
+    # A 2theta zero error of ~0.1-0.2 deg moves high-N lines by a whole integer step, so each trial
+    # also scans a common zero shift z (|z| <= 0.5 deg) and keeps the z whose ratios fall nearest to
+    # integers; z = 0 is always tried. The reported a still comes from the measured peaks.
+    shifts = np.concatenate([[0.0], np.linspace(-0.5, 0.5, 101)]) if len(tt) >= 3 else np.array([0.0])
+    for n1 in (1, 2, 3, 4, 5, 6, 8):
+        best_fit = None
+        for z in shifts:
+            s2z = np.sin(np.radians((tt - z) / 2.0)) ** 2
+            Nz = s2z / s2z[0] * n1
+            Nrz = np.rint(Nz).astype(int)
+            relz = np.abs(Nz - Nrz) / np.maximum(Nrz, 1)
+            if np.any(relz > tolerance) or any(n not in allowed_N for n in Nrz):
+                continue
+            rms = float(np.sqrt(np.mean((Nz - Nrz) ** 2)))
+            if best_fit is None or rms < best_fit[0] - 1e-12:
+                best_fit = (rms, z, Nz, Nrz)
+        if best_fit is None:
             continue
+        _, z_best, N, Nr = best_fit
         a_each = wavelength_a / (2.0 * np.sqrt(s2 / Nr))
-        hkl = [allowed_N[n] for n in Nr]
-        lattices = []
-        if all((sum(h) % 2 == 0) for h in hkl):
-            lattices.append("I")
-        if all(len({v % 2 for v in h}) == 1 for h in hkl):
-            lattices.append("F")
-        lattices.insert(0, "P")
+        # A lattice is consistent when every N has at least one (hkl) it allows.
+        lattices = [L for L in ("P", "I", "F") if all(any(rules[L](h) for h in allowed_N[n]) for n in Nr)]
+        best = rules[lattices[-1]]          # report the (hkl) allowed by the most centred consistent lattice
+        hkl = [next(h for h in allowed_N[n] if best(h)) for n in Nr]
         candidates.append({"a": float(np.mean(a_each)), "a_sd": float(np.std(a_each, ddof=1)) if len(tt) > 1 else 0.0,
                            "N": Nr.tolist(), "hkl": hkl, "lattices_consistent": lattices,
-                           "rms_misfit": float(np.sqrt(np.mean((N - Nr) ** 2))), "two_theta": tt.tolist()})
+                           "rms_misfit": float(np.sqrt(np.mean((N - Nr) ** 2))), "zero_shift_deg": float(z_best),
+                           "two_theta": tt.tolist()})
+    for c in candidates:
+        c["also_fits_a"] = [o["a"] for o in candidates if o is not c]
     candidates.sort(key=lambda c: (c["rms_misfit"], len(c["lattices_consistent"]) == 1))
     return candidates
 
