@@ -17,7 +17,7 @@
 
 #define MyAppName "FTIR & XRD Analysis Toolkit"
 #ifndef MyAppVersion
-  #define MyAppVersion "3.4.0"
+  #define MyAppVersion "3.5.0"
 #endif
 #define MyAppPublisher "Ezzeldien Yousef"
 #define MyAppURL "mailto:ezzyousef@aucegypt.edu"

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (validation/reference-data)
+## 3.5.0 (2026-12-23)
 
 Checked against downloaded reference data (NIST, Zenodo FTIR-Plastics, LaB6 SRM 660c, SRM 2686a, In2O3 and others) and a known-answer test suite of about 6,000 seeded cases. See `tests/test_online_reference_data.py`, `tests/test_known_truth_sweep.py` and `tests/test_library_benchmark.py`.
 
