@@ -2,7 +2,7 @@
   "_meta": {
     "note": "Peak positions are typical literature ranges (cm-1) compiled from standard FTIR spectroscopy correlation-table references (polymer/materials/biomolecule spectroscopy literature). These are reference/approximate ranges, not certified measurements of a specific sample batch. For publication-grade identification, always cross-check against NIST Chemistry WebBook, SDBS, or a certified reference spectrum. Every entry below carries a 'source' field naming the reference literature its ranges are drawn from -- use it to trace and verify any match.",
     "units": "wavenumber (cm-1)",
-    "version": "4.5",
+    "version": "4.6",
     "categories": [
       "polymers",
       "hydrogels",
@@ -808,6 +808,13 @@
         "changes": [
           "56 new cards (metal oxides/hydroxides, battery oxides, ferrites, polymers), each band read from Crossref-checked sources; evidence in docs/FTIR_DATABASE_ADDITIONS.md. Metal oxides are tagged group=metal_oxide for browsing."
         ]
+      },
+      {
+        "version": "4.6",
+        "changes": [
+          "Polystyrene (PS) C-H out-of-plane band widened from 755-760 to 746-760 cm-1: the PNNL/NIST absorption-index maximum is 756 cm-1, but measured ATR and bulk %T spectra put it at 748-749 cm-1 (Zenodo 10736650 PS1/PS2 and nine label-verified FTIR-Plastics PS spectra). With the old window genuine PS ranked below SEBS/SBR.",
+          "Polypropylene (PP) intensity labels: 2915-2920 and 1375-1380 medium -> strong, 1455-1460 medium -> medium-strong, 2949-2952 strong -> medium-strong. In 47 label-verified FTIR-Plastics PP spectra the median relative peak prominence is 1.00 (2916), 0.70 (1376), 0.46 (1456) and 0.32 (2950, a shoulder of 2916); standard PP spectra also show 2917 and 1376 as strong bands. Needed by the intensity-pattern term of the matcher."
+        ]
       }
     ]
   },
@@ -926,7 +933,7 @@
             1380
           ],
           "assignment": "C-H bending (symmetric CH3)",
-          "intensity": "medium"
+          "intensity": "strong"
         },
         {
           "range": [
@@ -934,7 +941,7 @@
             1460
           ],
           "assignment": "C-H bending (asymmetric CH3)",
-          "intensity": "medium"
+          "intensity": "medium-strong"
         },
         {
           "range": [
@@ -950,7 +957,7 @@
             2920
           ],
           "assignment": "C-H asymmetric stretch (CH2)",
-          "intensity": "medium"
+          "intensity": "strong"
         },
         {
           "range": [
@@ -958,7 +965,7 @@
             2952
           ],
           "assignment": "C-H asymmetric stretch (CH3)",
-          "intensity": "strong"
+          "intensity": "medium-strong"
         }
       ]
     },
@@ -1040,10 +1047,10 @@
         },
         {
           "range": [
-            755,
+            746,
             760
           ],
-          "assignment": "Aromatic C-H out-of-plane bend (monosubstituted)",
+          "assignment": "Aromatic C-H out-of-plane bend (monosubstituted); 756 in absorption index, 748-749 in ATR/bulk %T spectra",
           "intensity": "strong"
         },
         {

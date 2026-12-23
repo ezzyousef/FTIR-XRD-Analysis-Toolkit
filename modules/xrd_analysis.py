@@ -38,7 +38,8 @@ WAVELENGTHS = {
 # for other anodes the user enters Kalpha2 from the instrument documentation.
 KALPHA_PAIRS = {"Cu Ka1": (1.540562, 1.544390)}
 KALPHA2_RATIO = 0.5                 # I(Ka2)/I(Ka1), the usual value for Cu
-NOISE_FLOOR_SIGMAS = 7.0              # chosen on simulated patterns: 5 sigma let ~1 noise peak per 800 points through
+NOISE_FLOOR_SIGMAS = 8.0              # global floor: 7 sigma still let a noise peak through in long (4000-8500 point) patterns
+LOCAL_NOISE_SIGMAS = 7.0              # local check: the noise measured beside a sharp peak includes its own slope, so 8 drops real weak lines
 MIN_WIDTH_POINTS = 3.0              # narrower "peaks" are spikes, not reflections
 
 
@@ -77,7 +78,7 @@ def detect_xrd_peaks(two_theta, intensity, prominence_frac=0.02, min_distance_pt
         for i, pk in enumerate(idx):
             half = max(int(5 * widths_result[0][i]), 25)
             local = estimate_noise_sigma(intensity[max(pk - half, 0):pk + half + 1])
-            if props["prominences"][i] < NOISE_FLOOR_SIGMAS * local:
+            if props["prominences"][i] < LOCAL_NOISE_SIGMAS * local:
                 keep[i] = False
         # A weaker maximum inside a stronger peak's half-maximum width is noise on that peak.
         order = np.argsort(-props["prominences"])
@@ -126,11 +127,43 @@ def strip_kalpha2(two_theta, intensity, lambda1, lambda2, ratio=KALPHA2_RATIO):
     I1(2t) = I(2t) - ratio * I1(2t - offset(2t)). Works on any 2theta order and returns the
     Ka1-only pattern in the input order. The input should be background-free or nearly so
     near the peaks; noise is carried through (it is not amplified by more than 1 + ratio).
+
+    I1 at the Ka2 target angle is interpolated with a 4-point cubic through the corrected
+    points around it. Linear interpolation cuts the top of a sharp line, so too little Ka2 is
+    removed and a residue of 0.1-1.4 % of the peak height is left behind each line. When the
+    cubic's last node is the point being solved (target within ~1.5 steps of it), the
+    equation is still linear in that unknown and is solved for it directly.
+    Repeated 2theta values are averaged; NaN intensities are bridged for the recursion (so one
+    bad point does not spread through every later Ka2 shadow) and stay NaN in the output.
     """
+    lambda1, lambda2, ratio = float(lambda1), float(lambda2), float(ratio)
+    if not (np.isfinite(lambda1) and np.isfinite(lambda2) and 0.0 < lambda1 < lambda2):
+        raise ValueError(f"Need 0 < lambda(Ka1) < lambda(Ka2); got {lambda1} and {lambda2} "
+                         "(the two wavelengths may be swapped).")
+    if not (np.isfinite(ratio) and 0.0 <= ratio < 1.0):
+        raise ValueError(f"Ka2/Ka1 intensity ratio must be in [0, 1); got {ratio}.")
     x = np.asarray(two_theta, dtype=float)
     y = np.asarray(intensity, dtype=float)
-    order = np.argsort(x)
-    xs, ys = x[order], y[order]
+    if x.shape != y.shape or x.ndim != 1:
+        raise ValueError("2theta and intensity must be 1-D arrays of the same length.")
+    if not np.all(np.isfinite(x)):
+        raise ValueError("2theta contains NaN or infinite values.")
+    if len(x) == 0 or ratio == 0.0:
+        return y.copy()
+    order = np.argsort(x, kind="stable")
+    ux, inv = np.unique(x[order], return_inverse=True)
+    ys_sorted = y[order]
+    bad = ~np.isfinite(ys_sorted)
+    sums = np.bincount(inv, weights=np.where(bad, 0.0, ys_sorted), minlength=len(ux))
+    counts = np.bincount(inv, weights=(~bad).astype(float), minlength=len(ux))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ys = sums / counts
+    missing = counts == 0
+    if missing.all():
+        return y.copy()
+    if missing.any():
+        ys[missing] = np.interp(ux[missing], ux[~missing], ys[~missing])
+    xs = ux
     out = np.empty_like(ys)
     # The Ka1 angle whose Ka2 line lands on xs[i] (exact Bragg: sin t1 = sin t2 * l1 / l2).
     # The small-angle offset formula is evaluated at the wrong angle and fails at high 2theta.
@@ -142,14 +175,29 @@ def strip_kalpha2(two_theta, intensity, lambda1, lambda2, ratio=KALPHA2_RATIO):
             out[i] = ys[i]
             continue
         j = int(np.searchsorted(xs, target))           # xs[j-1] < target <= xs[j], j <= i
+        lo = min(j - 2, i - 3)
+        if lo >= 0:
+            known, l_self = 0.0, 0.0
+            for a in range(lo, lo + 4):
+                L = 1.0
+                for b in range(lo, lo + 4):
+                    if b != a:
+                        L *= (target - xs[b]) / (xs[a] - xs[b])
+                if a == i:
+                    l_self = L
+                else:
+                    known += L * out[a]
+            out[i] = (ys[i] - ratio * known) / (1.0 + ratio * l_self)
+            continue
         if j >= i:                                       # inside the current step: solve for out[i]
             w = (xs[i] - target) / (xs[i] - xs[i - 1])
             out[i] = (ys[i] - ratio * w * out[i - 1]) / (1.0 + ratio * (1.0 - w))
             continue
         w = (target - xs[j - 1]) / (xs[j] - xs[j - 1])
         out[i] = ys[i] - ratio * ((1.0 - w) * out[j - 1] + w * out[j])
-    result = np.empty_like(out)
-    result[order] = out
+    result = np.empty_like(y)
+    result[order] = out[inv]
+    result[~np.isfinite(y)] = np.nan
     return result
 
 

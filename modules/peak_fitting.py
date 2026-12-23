@@ -66,17 +66,44 @@ def fit_peak(x, y, center_guess, window, shape="gaussian"):
     order = np.argsort(xs)
     xs, ys = xs[order], ys[order]
 
-    height_guess = float(ys.max() - ys.min())
-    offset_guess = float(ys.min())
-    fwhm_guess = max(window / 3.0, 1e-3)
+    if shape != "pseudo_voigt" and shape not in SHAPES:
+        raise ValueError(f"Unknown peak shape {shape!r}; use one of {sorted(SHAPES) + ['pseudo_voigt']}.")
+    if not (np.all(np.isfinite(xs)) and np.all(np.isfinite(ys))):
+        keep = np.isfinite(xs) & np.isfinite(ys)
+        xs, ys = xs[keep], ys[keep]
+        if len(xs) < 5:
+            raise ValueError("Not enough finite points in the window to fit a peak (need >= 5).")
+
+    # Start values from the data, not from the click: the top of the band in
+    # the window (lightly smoothed so one noise spike does not win) and the
+    # width of the region above half height around it. A start at the click
+    # position can leave curve_fit in a local minimum when the click is a
+    # FWHM or more off the band top.
+    k = 2 if len(ys) >= 9 else 0
+    ys_s = np.convolve(ys, np.ones(2 * k + 1) / (2 * k + 1), mode="same") if k else ys
+    if k:
+        ys_s[:k], ys_s[-k:] = ys[:k], ys[-k:]
+    i_top = int(np.argmax(ys_s))
+    offset_guess = float(np.min(ys_s))
+    height_guess = float(max(ys_s[i_top] - offset_guess, 1e-12))
+    half = offset_guess + 0.5 * height_guess
+    lo = i_top
+    while lo > 0 and ys_s[lo - 1] >= half:
+        lo -= 1
+    hi = i_top
+    while hi < len(ys_s) - 1 and ys_s[hi + 1] >= half:
+        hi += 1
+    fwhm_guess = float(xs[hi] - xs[lo]) if hi > lo else window / 3.0
+    fwhm_guess = float(np.clip(fwhm_guess, 1e-3, (xs.max() - xs.min()) * 2))
+    top_guess = float(xs[i_top])
 
     if shape == "pseudo_voigt":
         func = pseudo_voigt
-        p0 = [height_guess, center_guess, fwhm_guess, 0.5, offset_guess]
+        p0 = [height_guess, top_guess, fwhm_guess, 0.5, offset_guess]
         bounds = ([0, xs.min(), 1e-6, 0, -np.inf], [np.inf, xs.max(), (xs.max() - xs.min()) * 2, 1, np.inf])
     else:
-        func = SHAPES.get(shape, gaussian)
-        p0 = [height_guess, center_guess, fwhm_guess, offset_guess]
+        func = SHAPES[shape]
+        p0 = [height_guess, top_guess, fwhm_guess, offset_guess]
         bounds = ([0, xs.min(), 1e-6, -np.inf], [np.inf, xs.max(), (xs.max() - xs.min()) * 2, np.inf])
 
     try:

@@ -618,7 +618,46 @@ def read_jcampdx(path):
     interchange format (NIST WebBook, SDBS, and most instrument software's
     ASCII export all use it). Supports ##XYPOINTS=(XY..XY) (plain x,y pairs)
     and the compressed ##XYDATA=(X++(Y..Y)) ASDF encoding.
+
+    A file holding several ##TITLE..##END= data blocks (e.g. NIST/PNNL optical constants: n, then k)
+    is split and each block decoded on its own. The first block that is not a real refractive /
+    dispersion index is returned; the others are listed in metadata['jcamp_blocks'].
     """
+    lines = _text_lines(path)
+    blocks, cur = [], []
+    for raw in lines:
+        cur.append(raw)
+        if raw.strip().upper().replace(" ", "").startswith("##END="):
+            blocks.append(cur)
+            cur = []
+    if cur:
+        blocks.append(cur)
+
+    def header(block, key):
+        for raw in block:
+            t = raw.strip()
+            if t.startswith("##") and "=" in t:
+                k, v = t[2:].split("=", 1)
+                if k.strip().upper().replace(" ", "") == key:
+                    return v.strip()
+        return ""
+
+    data = [b for b in blocks if any(r.strip().upper().replace(" ", "").startswith(("##XYDATA=", "##XYPOINTS=")) for r in b)]
+    if len(data) <= 1:
+        return _read_jcamp_block(lines)
+    labels = [f"{header(b, 'YUNITS') or '?'} ({header(b, 'YLABEL') or header(b, 'TITLE')})" for b in data]
+    pick = next((i for i, b in enumerate(data)
+                 if "DISPERSION" not in header(b, "YUNITS").upper()
+                 and "REAL REFRACTIVE" not in header(b, "YLABEL").upper()), 0)
+    result = _read_jcamp_block(data[pick])
+    result.metadata["jcamp_blocks"] = labels
+    _add_warning(result.metadata, f"file holds {len(data)} data blocks ({'; '.join(labels)}); "
+                                  f"block {pick + 1} was read")
+    return result
+
+
+def _read_jcamp_block(lines):
+    """Decode one JCAMP-DX data block (a list of text lines); see read_jcampdx."""
     meta = {}
     xydata_lines = []
     xypoints_pairs = []
@@ -633,7 +672,7 @@ def read_jcampdx(path):
         except ValueError:
             raise ValueError(f"JCAMP-DX header ##{key}={val!r} is not a number.") from None
 
-    for raw_line in _text_lines(path):
+    for raw_line in lines:
         line = raw_line.rstrip("\n\r")
         stripped = line.strip()
         if not stripped:
@@ -806,6 +845,7 @@ READERS = {
     ".ras": read_ras,
     ".xrdml": read_xrdml,
     ".raw": read_bruker_raw,
+    ".xye": read_generic_text,      # Topas/GSAS x, y, esd (leading ' comment lines)
 }
 
 

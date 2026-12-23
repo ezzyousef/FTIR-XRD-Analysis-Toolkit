@@ -277,6 +277,9 @@ def xrd_index_cubic(app):
             f"rms misfit {c['rms_misfit']:.3f}\n" + ", ".join(f"{tt:.2f}° → ({''.join(map(str, h))})"
                                                             for tt, h in zip(c["two_theta"], c["hkl"]))
             for c in cands)
+        if len(cands) > 1:
+            text += ("\n\nSeveral cells index the same peaks (e.g. a and a×√2). Rank is by misfit only; decide "
+                     "with systematic absences, unindexed weak lines, or a phase card.")
     return show_report(tab, "Cubic indexing helper", text, "indexing.txt")
 
 
